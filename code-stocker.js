@@ -1219,13 +1219,87 @@
     return null;
   }
   function looksLikeHtml(t) { t = t.trim(); return t === '' || t.charAt(0) === '<'; }
+  /* Mode dropdown: Code Stocker is an extra entry in the Code Block's mode dropdown and the panel
+     shows only while it is chosen. If no dropdown can be found we fall back to always showing it. */
+  var MODE_RE = /\b(html|markdown|plain\s*text)\b/i, CS_LABEL = 'Code Stocker', CS_VAL = '__codeStocker';
+  var ITEM_SEL = '[role="option"],[role="menuitem"],[role="menuitemradio"],li';
+  function modeControl(dlg) {
+    var sels = dlg.querySelectorAll('select'), i, j;
+    for (i = 0; i < sels.length; i++) for (j = 0; j < sels[i].options.length; j++) if (MODE_RE.test(sels[i].options[j].textContent)) return { el: sels[i], native: true };
+    var cs = dlg.querySelectorAll('[role="combobox"],[aria-haspopup]:not([aria-haspopup="false"]),button[aria-expanded]');
+    for (i = 0; i < cs.length; i++) { var t = cs[i].textContent.trim(); if (t.length < 40 && MODE_RE.test(t)) return { el: cs[i], native: false }; }
+    return null;
+  }
+  function labelNode(el) {
+    var w = SD.createTreeWalker(el, 4), n;
+    while ((n = w.nextNode())) if (n.nodeValue.trim()) return n;
+    return null;
+  }
+  function chooseStocker() {
+    if (S.on || !S.dialog) return;
+    S.on = true;
+    var n = !S.ctl.native && labelNode(S.ctl.el);
+    if (n) { S.ctl.node = n; S.ctl.orig = n.nodeValue; n.nodeValue = CS_LABEL; }
+    show();
+  }
+  function chooseOther() {
+    if (!S.on) return;
+    S.on = false; hide();
+    if (S.ctl && S.ctl.node && S.ctl.node.isConnected && S.ctl.node.nodeValue === CS_LABEL) S.ctl.node.nodeValue = S.ctl.orig;
+  }
+  function hookControl() {
+    var c = S.ctl; if (!c || !c.native || c.hooked) return;
+    c.hooked = true;
+    var opt = SD.createElement('option'); opt.value = CS_VAL; opt.textContent = CS_LABEL; opt.setAttribute('data-cs', '1'); c.el.appendChild(opt);
+    c.el.addEventListener('change', function (e) {
+      if (c.el.value === CS_VAL) { e.stopImmediatePropagation(); chooseStocker(); }   // Squarespace never sees our value
+      else chooseOther();
+    }, true);
+  }
+  function injectMenu() {                                        // custom (non-native) dropdown: add our item whenever its menu opens
+    var c = S.ctl; if (!c || c.native || !c.el.isConnected || c.el.getAttribute('aria-expanded') !== 'true') return;
+    var menus = SD.querySelectorAll('[role="listbox"],[role="menu"]');
+    for (var m = 0; m < menus.length; m++) {
+      var menu = menus[m]; if (menu.__cs || (S.panel && S.panel.contains(menu))) continue;
+      var items = Array.prototype.filter.call(menu.querySelectorAll(ITEM_SEL), function (x) { return x.textContent.trim().length < 40 && MODE_RE.test(x.textContent); });
+      if (!items.length) continue;
+      var last = items[items.length - 1], clone = last.cloneNode(true), w = SD.createTreeWalker(clone, 4), tn, set = false;
+      while ((tn = w.nextNode())) { if (!tn.nodeValue.trim()) continue; if (!set) { tn.nodeValue = CS_LABEL; set = true; } else tn.nodeValue = ''; }
+      ['aria-selected', 'aria-checked'].forEach(function (a) { if (clone.hasAttribute(a)) clone.setAttribute(a, S.on ? 'true' : 'false'); });
+      clone.removeAttribute('id'); clone.setAttribute('data-cs', '1');
+      last.parentNode.insertBefore(clone, last.nextSibling); menu.__cs = true;
+      var act = function (e) {
+        var it = e.target.closest && e.target.closest(ITEM_SEL); if (!it || !menu.contains(it)) return;
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        if (it.hasAttribute('data-cs')) {
+          e.preventDefault(); e.stopPropagation(); chooseStocker();
+          menu.dispatchEvent(new shell.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));   // close the menu
+          if (c.el.getAttribute('aria-expanded') === 'true') c.el.click();
+        } else chooseOther();                                    // Squarespace handles its own item as usual
+      };
+      menu.addEventListener('click', act, true); menu.addEventListener('keydown', act, true);
+    }
+  }
+  function show() {
+    var text = readCode(S.content, true);
+    S.locked = text === null; if (S.locked) text = '';
+    S.src = text; S.open = {}; S.q = ''; S.filter = 'all';
+    buildPanel(); skin(S.dialog); render(); watchContent(); place();
+    if (S.locked) { S.body.textContent = ''; S.body.appendChild(h('div', { class: 'sqf-empty', text: 'This code is too long for Code Stocker to read safely in this editor, so it is paused and your code is untouched.' })); setStatus('Paused', true); }
+  }
+  function hide() {
+    S.picking = false; S.verified = false;
+    clearTimeout(S.timer); clearTimeout(S.resyncT); S.blk = undefined;
+    if (S.mo) S.mo.disconnect();
+    if (S.panel) S.panel.remove();
+    S.panel = S.body = null; S.controls = [];
+  }
   function openFor(dlg) {
     var content = dlg.querySelector('.cm-editor .cm-content'), text = readCode(content, true);
-    S.locked = text === null; if (S.locked) text = '';
-    if (!looksLikeHtml(text)) return;                              // e.g. a CSS editor — leave alone
-    S.dialog = dlg; S.content = content; S.src = text; S.open = {}; S.q = ''; S.filter = 'all';
-    buildPanel(); skin(dlg); render(); watchContent(); place();
-    if (S.locked) { S.body.textContent = ''; S.body.appendChild(h('div', { class: 'sqf-empty', text: 'This code is too long for Code Stocker to read safely in this editor, so it is paused and your code is untouched.' })); setStatus('Paused', true); }
+    if (!looksLikeHtml(text === null ? '' : text)) return;         // e.g. a CSS editor — leave alone
+    S.dialog = dlg; S.content = content; S.ctl = modeControl(dlg);
+    if (S.ctl) { S.on = false; hookControl(); }                    // wait until Code Stocker is picked in the dropdown
+    else { S.on = true; show(); }                                  // no dropdown found: behave as before
   }
   function skin(dlg) {                                         // borrow the admin shell's own font and corner radii
     try {
@@ -1237,11 +1311,10 @@
     } catch (e) {}
   }
   function closePanel() {
-    S.picking = false; S.verified = false;
-    clearTimeout(S.timer); clearTimeout(S.resyncT); S.blk = undefined;
-    if (S.mo) S.mo.disconnect();
-    if (S.panel) S.panel.remove();
-    S.panel = S.body = S.dialog = S.content = null; S.controls = [];
+    var c = S.ctl;
+    if (c && c.native) { var o = c.el.querySelector('option[data-cs]'); if (o) o.remove(); }
+    hide();
+    S.dialog = S.content = S.ctl = null; S.on = false;
   }
   function place() {
     if (!S.panel || !S.dialog) return;
@@ -1273,7 +1346,7 @@
     var d = findDialog();
     if (S.dialog && (!S.dialog.isConnected || d !== S.dialog)) { if (S.picking && shell.console) shell.console.warn('[code-stocker] dialog closed while picker open. Last events:\n' + ring.join('\n')); closePanel(); }
     if (d && !S.dialog) openFor(d);
-    else { if (S.panel && !S.panel.isConnected) SD.body.appendChild(S.panel); place(); }
+    else { injectMenu(); if (S.panel && !S.panel.isConnected) SD.body.appendChild(S.panel); place(); }
   }
 
   /* ───────────────────────── 9. Boot ───────────────────────── */
